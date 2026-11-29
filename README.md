@@ -72,7 +72,7 @@ The app needs Screen Recording permission to capture the display. The default do
 - [Developer vision](docs/VISION.md)
 - [Problems solved](docs/PROBLEMS_SOLVED.md)
 - [Search architecture](docs/SEARCH_ARCHITECTURE.md)
-- [Full recreation and Windows porting guide](Regalia.exe.txt)
+- [Full recreation and Windows porting guide](docs/Regalia.exe.txt)
 - [Known limitations](BLOCKERS.md)
 - [License](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md)
 

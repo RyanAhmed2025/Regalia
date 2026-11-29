@@ -1,0 +1,566 @@
+REGALIA RECREATION AND PORTING GUIDE
+===================================
+
+This is an engineering guide, not an executable. The filename is intentionally
+Regalia.exe.txt so it is easy to find beside Windows packaging plans. The source
+of truth remains the Swift project in this repository.
+
+Product: Regalia
+Author: Ryan Ahmed
+Purpose: Recreate the existing Mac app from the established pipeline and plan a
+         native Windows companion without losing the interaction or search logic.
+Reviewed against repository source: 2026-11-30
+
+
+1. PRODUCT IN ONE SENTENCE
+--------------------------
+
+Regalia brings the fast “select what is on screen and search it” interaction of
+Pixel Circle to Search to macOS: invoke a global shortcut, select a screen
+region, and see Google Lens/Search results in a compact, persistent research
+panel. OCR, frame management, selection geometry, context editing, and panel
+behavior belong to Regalia. Google owns its web search service and may change
+its pages at any time.
+
+The app is an independent Mac utility, not a Google or Apple product. The design
+goal is to make visual search feel native on a platform where Google is often
+treated as an outsider, without pretending the provider is under Regalia's
+control.
+
+
+2. CURRENT REPOSITORY MAP
+------------------------
+
+Regalia/App/
+  RegaliaApp.swift, AppDelegate.swift      App lifecycle and ownership
+  AppCoordinator.swift                    Capture/selection/card orchestration
+  InteractionModel.swift                  Pure interaction reducer and tokens
+  MenuBarController.swift                 Menu-bar commands and Preferences
+
+Regalia/Capture/
+  ScreenCaptureService.swift              One-shot ScreenCaptureKit capture
+
+Regalia/OCR/
+  TextRecognitionService.swift            Apple Vision recognition and mapping
+
+Regalia/Overlay/
+  OverlayWindow.swift                     Full-display, non-transparent input window
+  SelectionOverlayView.swift              Frozen image, OCR marks, toolbar, selection
+  SelectionGeometry.swift                 Create/move/resize/hit testing/cursors
+  CoordinateMapper.swift                  Display/view/pixel/Vision transforms
+  FlightWindow.swift                      Selection-to-panel handoff animation
+
+Regalia/Workspace/
+  ResearchWorkspace.swift                 Ordered research cards, context, turns, tree
+  FrameStore.swift                        Bounded retained frames for refinement
+  ResearchCardsWindowController.swift     Developer/debug card inspection window
+
+Regalia/Panel/
+  PanelWindowController.swift             Result panel, WebKit/Gemini, lifecycle, peek
+  PanelStyle.swift                        Drawer/dropdown/floating panel geometry
+  WebResultsView.swift                    WKWebView host and browser actions
+  ComposerTextView.swift                  Focusable AppKit text editor in SwiftUI
+  FlowLayout.swift                        Wrapping context-chip layout
+
+Regalia/Search/
+  GoogleSession.swift                     Live Google/Lens WKWebView transaction
+  GoogleScripts.swift                     Lens upload/refinement/compact page script
+  GooglePage.swift                        URL/result/consent/challenge classification
+  LensImage.swift                         In-memory JPEG crop encoding
+  SearchRoute.swift                       Pure text-versus-visual route resolver
+  SearchProvider.swift                    Provider event/input protocol
+  GoogleWebProvider.swift                 Older provider abstraction; review before use
+  GeminiProvider.swift                    Gemini API SSE stream, images, grounding
+
+Regalia/Preferences/
+  PreferencesStore.swift                  Search/panel settings
+  SetupWindowController.swift             Optional Google web setup surface
+
+Regalia/Support/
+  Keychain.swift                          Noninteractive Keychain credential storage
+  PermissionManager.swift                 Screen Recording permission guidance
+  DefaultModifierHotkey.swift              Double-Right-Option invocation gesture
+  Brand.swift, Glass.swift, Motion.swift  Brand tokens and native presentation
+  Signposts.swift                         Privacy-safe stage timing markers
+  WebDataManager.swift                    Regalia-owned WebKit site data
+  WindowLevels.swift                      Overlay/panel window levels
+  ImageEncoder.swift                      Shared image encoding and temp helper
+
+RegaliaTests/
+  Tests cover selection geometry/mapping, workspace integrity, panel layout,
+  OCR mapping, route resolution, provider events, and opt-in live Google flows.
+
+Scripts/ and project files:
+  project.yml + XcodeGen                  Generated Xcode project definition
+  Makefile                                gen/build/test/verify/run/package/audit
+  Scripts/package.sh                      Release archive, drag-install DMG, SHA-256
+  Scripts/make_icon.swift                  App icon generation
+
+Important architecture note: `PanelWindowController` currently owns the active
+Google `GoogleSession` per research card. `GoogleWebProvider` also exists as a
+provider abstraction and has a different staged-file/manual-upload behavior.
+Do not assume that the older provider is the live path. Trace the call chain
+before changing either implementation; consolidate or clearly isolate duplicate
+routes before adding another platform.
+
+
+3. END-TO-END MAC PIPELINE
+-------------------------
+
+A. Start and invoke
+
+1. The menu-bar app starts without a Dock icon (`LSUIElement`). `AppCoordinator`
+   registers the recorded KeyboardShortcuts action and configures the optional
+   double-tap Right Option gesture.
+2. Invocation records the frontmost app, chooses the display under the pointer
+   (falling back to the main display), checks Screen Recording permission, and
+   captures one still frame with ScreenCaptureKit.
+3. If the result panel is expanded, it tucks to an edge before capture so the
+   screenshot does not contain the panel. A new ordinary invocation while a
+   panel is expanded can make a child research card; explicit Add Context and
+   Refine paths target the existing card/item.
+4. Capture and refinement operations use UUID tokens/timeouts. Late completion
+   from a cancelled capture must not open an overlay or replace a newer request.
+
+B. Select and interpret
+
+1. `OverlayWindow` covers the target display and accepts input. It displays the
+   captured frame, dims the outside area, and consumes scroll while selection is
+   active so input cannot leak to the tucked panel or app behind it.
+2. `CoordinateMapper` translates between AppKit points, backing pixels, and
+   Vision's bottom-left normalized rectangles. `SelectionGeometry` owns the
+   eight resize handles, moving, clamping, minimum size, and hit testing.
+3. `TextRecognitionService` calls Vision off the UI thread. OCR rows are ordered
+   for reading and mapped back to view coordinates. OCR is visual guidance and
+   an optional text context; image search does not wait for OCR.
+4. Text / Visual / Both mode controls what the selection represents. OCR marks
+   use readable corner braces rather than selecting all recognized text.
+5. Enter commits a search. Control + Option + Enter uses the dedicated
+   add-context action and returns to the composer without submitting a provider
+   search. Escape cancels and restores the existing research card/panel state.
+6. On mouse-up, selection geometry settles and the crop is produced from the
+   retained frame. Do not upload on every drag frame. Refinement updates the
+   chosen context item; Add Context appends an item without replacing existing
+   context.
+
+C. Commit and make a research card
+
+1. `ResearchWorkspace` creates a card with a stable UUID, parent ID, sequence,
+   ordered context items, editable draft, turns, route, provider state, and
+   result-view state.
+2. Each context item stores text, image, or mixed content plus a `SelectionSource`
+   (frame ID, rect, display ID, selection mode). Frames live in a bounded
+   `FrameStore`, enabling selection refinement without immediate recapture.
+3. A card generation counter is incremented before an async request. Every
+   completion checks both card ID and generation. This is the stale-result
+   barrier: a late callback from a previous query cannot rewrite the new one.
+4. Card relationships form a tree. Closing one card reparents direct children;
+   closing a branch removes descendants. A 10-second Undo record restores a
+   close. Eviction may remove only eligible idle, unpinned, draft-free cards;
+   busy cards are protected.
+
+D. Search routes
+
+Visual Google Lens route:
+
+1. `LensImage.jpeg` encodes the selected crop in memory (sRGB JPEG, longest edge
+   capped at 1600 px, white background for alpha). No temporary crop is needed
+   in the live `GoogleSession` route.
+2. JPEG encoding runs in a detached user-initiated task. The operation is
+   generation-guarded so cancelled/stale encoding cannot submit.
+3. The card-owned persistent `WKWebView` loads a Lens-origin page and submits a
+   multipart form to `https://lens.google.com/v3/upload`, using `encoded_image`.
+4. WebKit navigation is classified by `GooglePage`. Lens visual results must be
+   confirmed before the card is marked successful. Unexpected text search,
+   consent, challenge, timeout, or network failure is represented honestly and
+   gets a recovery action.
+5. A typed prompt or later follow-up is placed in Google's own visible `q` form,
+   the page receives an input event, and that form is submitted. The app checks
+   that the result remains visual and the query matches. This keeps the image
+   session attached to the query rather than replacing it with a generic URL.
+
+Text Google Search route:
+
+1. Resolve authored prompt and selected OCR according to mode. Visual selection
+   plus crop means the crop remains the primary input; OCR is not appended as
+   secret query text.
+2. Build an encoded `https://www.google.com/search?q=...` URL. Preserve literal
+   plus signs, e.g. `C++`, as plus signs rather than URL spaces.
+3. Confirm the resulting query URL before setting the completed state.
+
+Gemini route:
+
+1. Read the API key from Keychain only when Chat is selected/used. The settings
+   field is secure and a saved key is not shown again. Keychain operations set
+   `interactionNotAllowed` so drawing Preferences does not trigger a macOS login
+   password prompt.
+2. Encode selected image context, attach OCR text and the authored prompt, then
+   stream Gemini's server-sent events. Generation tokens prevent a late stream
+   from mutating a newer card turn.
+3. Optional Google Search grounding extracts unique HTTP(S) source URLs and
+   appends citations. Search and Gemini are separate providers and privacy
+   disclosures must remain distinct.
+
+E. Display and continue
+
+1. A card's result lives in a persistent WKWebView or a Gemini transcript.
+   WebKit sessions are keyed by card ID; idle sessions are parked when the live
+   session budget is exceeded (four normal, up to six when work is busy). A
+   parked view may need reload because WebKit cannot promise serialization of
+   all page-internal state.
+2. The native panel has card navigation, context inspection/removal/refinement,
+   a compact prompt editor, Search/Chat route selector, send action, status,
+   error/retry, and close/hide actions.
+3. Hide/peek is not close. Outside click can tuck the panel to an edge tab while
+   preserving searches. Clicking the tab expands the same panel. During overlay
+   selection, suspend/remove the peek target and consume events so they cannot
+   hit the result pane or another app.
+4. Panel visibility, card lifecycle, and provider work are related but distinct
+   state. A provider should continue while a panel is hidden unless the user
+   explicitly cancels it.
+
+
+4. STATE CYCLES AND EVENT RULES
+------------------------------
+
+Conceptual interaction cycle:
+
+  idle -> capturing(token, intent) -> selecting(token, intent)
+       -> committing(token, intent) -> idle
+
+Capture intent:
+  newCard(parent?) | addContext(card) | refine(card, item)
+
+Panel visibility:
+  closed | expanded | peeking
+
+Card/turn provider state:
+  idle -> loading -> streaming (Gemini) -> done
+                  \-> needsUserAction(consent/challenge) or failed(message)
+
+Rules that prevent most race and UI bugs:
+
+- Every asynchronous operation carries an identity (token or generation). Check
+  it after every await and in every callback before mutating shared UI state.
+- One user Enter action resolves one explicit route. Do not make OCR completion
+  fire a second implicit search after the user already committed a visual query.
+- Context is data, not prompt text. Append/replace/remove context through item
+  IDs; keep draft changes independent.
+- Do not reuse one WKWebView for a different card while its request is live.
+  If a resource cap forces parking, store the owning card and enough visible
+  navigation state; never route a callback to whichever card happens to be
+  active when it arrives.
+- Hide, close-card, close-branch, cancel-request, and close-window are separate
+  operations. Name them separately in reducer actions and UI controls.
+- A selected crop is submitted once after commit/mouse-up, not on mouse-move.
+- Search is successful only after destination evidence matches the requested
+  route. A Lens landing page or generic Google URL is not proof that the image
+  was searched.
+- Store and restore panel visibility around selection. Environment changes
+  (display topology, Space switch, sleep) cancel selection safely.
+- Keep scroll and mouse input inside the active native overlay/panel surfaces.
+  Test hit testing with multiple context chips, text entry, WebKit scrolling,
+  hover cursor state, window drag, and the edge peek.
+
+The codebase has a pure `InteractionModel.reduce` state machine with monotonically
+increasing operation tokens. The current `AppCoordinator` also has an imperative
+`Phase` and orchestration flags. When recreating/extending, either make the
+reducer the canonical source and route all events through it, or treat it only
+as a tested model and explicitly synchronize it. Two unsynchronized sources of
+truth will drift under cancellation, queued captures, environment changes, and
+panel hide/restore.
+
+
+5. RECREATE THE MAC APP FROM SCRATCH
+-----------------------------------
+
+Use the existing source as a pipeline blueprint, not as a loose collection of
+UI screenshots. Build in this order so each layer has a testable contract:
+
+Phase 1 — app shell and permissions
+
+- Create a menu-bar-only Swift/AppKit application (macOS 14 deployment target).
+- Add a configurable global shortcut and the default double-Right-Option mode.
+- Explain Screen Recording permission before capture; provide a normal shortcut
+  fallback if Input Monitoring is unavailable.
+- Add privacy-safe signposts with stage labels only.
+
+Phase 2 — capture and coordinate math
+
+- Capture one frame from the display under the pointer with ScreenCaptureKit.
+- Store display bounds, backing scale, display ID, and timestamp with the image.
+- Implement point-to-pixel-to-view conversion and test all four corners on
+  Retina/non-Retina and secondary displays. Account for Vision's inverted Y axis.
+- Keep the captured frame frozen throughout selection and refinement.
+
+Phase 3 — selection and OCR
+
+- Add a borderless high-level overlay that accepts mouse and keyboard input.
+- Implement create/move/eight-handle-resize/clamp/minimum-size with pure geometry
+  functions before styling the handles.
+- Run Vision OCR off the main thread. Map recognized bounding boxes to the
+  overlay; draw readable brackets and select the word/line/region deliberately.
+- Test cursor state at stable hit-test boundaries. Avoid setting resize cursor
+  from separate competing hover/tracking views; one geometry hit-test should
+  determine cursor and drag behavior.
+- Consume scroll while selection is active. Capture a crop only on settle/commit.
+
+Phase 4 — context and card data
+
+- Add a context-item enum (text/image/mixed), unique item IDs, source frame/rect,
+  revision, OCR confidence, and append/replace/remove operations.
+- Create research cards with parent links, route, draft, turns, provider state,
+  generation ID, and result view state.
+- Add invariant validation for unique card IDs, valid parent links, no cycles,
+  valid active card, and consistent frame ownership.
+- Set a memory budget for retained frame/crop pixels and an explicit eviction
+  rule. Never evict an in-flight or pinned card without user-visible action.
+
+Phase 5 — provider transactions
+
+- Implement text route, direct Lens image route, and optional Gemini route behind
+  a narrow typed interface. Do not let UI code construct provider URLs ad hoc.
+- Preserve the Lens pipeline: crop in memory -> JPEG -> multipart upload ->
+  navigation confirmation -> same-session follow-up form submission -> visual
+  confirmation. Include deadline, retry, user-action and cancellation states.
+- Add deterministic tests using fake navigation/provider events before live
+  tests. Live checks must use synthetic fixtures and remain opt-in.
+- Keep provider-specific cookies/site data in the app's own web data store. Never
+  copy browser profiles or claim undocumented web behavior is a stable API.
+
+Phase 6 — panel and composer
+
+- Create a persistent panel that owns sessions by card ID. Add explicit expanded,
+  peeking, and closed states, plus outside-click filtering.
+- Keep all prompt/context controls in a compact hit-tested input region. Chips
+  must not cover the caret or intercept clicks meant for the editor.
+- Send on Return only when that is the documented behavior; preserve newline
+  modifiers. Keep Enter route-specific and do not conflate adding context with
+  searching it.
+- Add semantic focus, keyboard navigation, accessible labels, Reduce Motion,
+  and hit targets with non-overlapping frames.
+
+Phase 7 — packaging and release
+
+- Generate the project deterministically, build/test, create DMG with a visible
+  drag-to-Applications target, verify the mounted image, and emit SHA-256.
+- A Developer ID signature and notarization provide the clean Mac install path.
+  An ad-hoc signature is not notarization; document Gatekeeper first-launch and
+  permission-reset behavior.
+- Run the complete manual flow on a clean user account and a second display.
+
+Existing Mac entry points: `project.yml`, `Makefile`, `Regalia/App/AppCoordinator.swift`,
+`Regalia/Overlay/SelectionOverlayView.swift`, `Regalia/Workspace/ResearchWorkspace.swift`,
+`Regalia/Panel/PanelWindowController.swift`, `Regalia/Search/GoogleSession.swift`,
+and `RegaliaTests/`.
+
+
+6. PORT TO A WINDOWS QUICK EXECUTABLE
+-------------------------------------
+
+Recommendation for a genuinely native Windows companion:
+
+  C# + WinUI 3 + Windows App SDK + Win32 interop + WebView2.
+
+Use MSIX as the normal consumer distribution and update path. If a single
+downloadable EXE is a hard requirement, use an unpackaged, self-contained WinUI 3
+build with the Windows App SDK 1.5+ single-file properties described by
+Microsoft. It extracts its payload to a temporary directory on first launch;
+it is not a tiny, zero-extraction binary. Keep app identity, automatic updates,
+runtime servicing, and output size in the decision. A framework-dependent
+unpackaged app needs the Windows App SDK runtime installed or bundled.
+
+Why this choice:
+
+- WinUI 3 is Microsoft's modern native desktop UI framework and works with C#.
+- Windows.Graphics.Capture supplies secure system picker/capture APIs. Desktop
+  picker objects need association with the owning HWND. System capture UI and
+  its visible yellow border are OS behavior, not a Regalia-owned overlay.
+- `RegisterHotKey` provides a system-wide chord and sends `WM_HOTKEY`; collisions
+  must be handled and the hotkey explicitly unregistered.
+- Windows.Media.Ocr returns recognized lines/words and their positions from a
+  SoftwareBitmap. Check available recognizer languages on each machine.
+- WebView2 provides persistent embedded Chromium content and JavaScript/page
+  navigation hooks. Use an app-specific user-data folder, never Edge's user
+  profile, for Google's session.
+
+Alternative choices:
+
+- WPF: mature and quick for a Windows-only desktop utility, extensive controls
+  and Win32 integration; older presentation stack and not the preferred basis
+  for a new polished WinUI-style consumer app.
+- WinForms: quickest for a small settings utility, but weak fit for the layered,
+  animated, focus-sensitive selection/panel interaction.
+- Avalonia: good if one shared UI codebase across platforms is the main goal;
+  capture, global shortcuts, window levels, and platform-specific behavior still
+  need separate native adapters. It is not a shortcut around OS differences.
+- Electron/Tauri: useful for web-heavy UI, but the core product is system capture,
+  overlay input, hotkeys, and mixed-DPI coordinates. A native Windows shell is a
+  better fit; avoid paying a browser/UI abstraction cost twice.
+
+Critical product mismatch to resolve before port:
+
+Windows.Graphics.Capture's documented flow asks the user to choose a display or
+window through system UI and draws a capture border. It is not a drop-in clone
+of Regalia's macOS “global shortcut -> capture current display -> frozen full-
+screen selection overlay” flow. The Windows design should choose one of two
+honest approaches:
+
+1. Start with the OS picker (lowest security/friction risk), then allow a region
+   crop from the selected window/display capture.
+2. Investigate whether the Windows capture APIs and current OS policy support a
+   fully app-controlled one-shot display capture for the target Windows versions.
+   Do not assume permissions or system UI can be bypassed; prototype the exact
+   behavior on real Windows builds first.
+
+Do not use a hidden desktop duplication/keyboard hook path merely to imitate the
+Mac. Respect OS privacy indicators, protected surfaces, secure desktops, UAC,
+DRM, and applications that cannot be captured.
+
+Suggested Windows module map:
+
+  Regalia.Windows.App/       WinUI 3 shell, tray/menu, preferences, focus owner
+  Regalia.Windows.Capture/  Windows.Graphics.Capture adapter and frame model
+  Regalia.Windows.Overlay/  Selection window, geometry, hit testing, cursors
+  Regalia.Windows.Ocr/      Windows.Media.Ocr adapter and coordinate mapper
+  Regalia.Core/              Platform-neutral cards, state machine, route rules
+  Regalia.Windows.Search/   WebView2 Lens session, text route, Gemini provider
+  Regalia.Windows.Tests/    Pure geometry/reducer/provider lifecycle tests
+
+Port stable logic into `Regalia.Core` in C# only after it has explicit contracts:
+selection mode, context item, card/tree operations, generation tokens, reducer
+events, route resolution, and state transitions. Keep ScreenCaptureKit/Vision/
+AppKit/WebKit in Mac adapters and Windows.Graphics.Capture/Windows.Media.Ocr/
+HWND/WinUI/WebView2 in Windows adapters. Do not transliterate AppKit window
+code line-by-line.
+
+Suggested Windows cycle:
+
+  hotkey -> capture-picker/permission -> captured frame -> selection overlay
+  -> crop/OCR context -> card transaction -> provider transaction
+  -> result panel -> follow-up/refine/add-context -> hide/close/restore
+
+Every operation uses a cancellation token plus card generation. Map displays
+into a canonical pixel coordinate space; map pointer DIP coordinates through
+the monitor's DPI scale before crop. Test mixed-DPI multi-monitor moves, monitor
+disconnect during overlay, capture-pipeline device loss, HDR/color conversions,
+locked/UAC desktop, and screen capture denied by policy.
+
+Single-file deployment properties (verify them against the selected current SDK
+and build output before using):
+
+  <WindowsPackageType>None</WindowsPackageType>
+  <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+  <SelfContained>true</SelfContained>
+  <EnableMsixTooling>true</EnableMsixTooling>
+  <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+  <PublishSingleFile>true</PublishSingleFile>
+
+If the goal is broad distribution, do not optimize for a literal single EXE at
+the cost of installation, updates, or security. Prefer signed MSIX; use an
+unpackaged one-file build for a portable/demo channel with a documented larger
+download and first-run extraction. Sign the final installer/binary and publish
+hashes. Never tell users to disable SmartScreen or antivirus.
+
+
+7. PITFALLS / REGRESSION CHECKLIST
+---------------------------------
+
+Search correctness:
+
+- Do not replace direct Lens upload with “Lens is ready, attach the image” or a
+  Google home page. That is a web page display, not visual search.
+- Do not mark success from an HTTP 200 or a URL that merely contains `google`.
+  Require the expected route and query/image markers; route markers can change,
+  so retain an explicit “unconfirmed” state and diagnostic-safe logging.
+- A follow-up from visual search must remain in Lens's image session. A generic
+  `google.com/search?q=` destroys that relationship.
+- Do not block image submission on OCR. Do not let OCR callback submit a second
+  request after Enter or after the user manually focused the composer.
+- Never upload every mouse-move. Commit the finalized crop after mouse-up/Enter.
+
+Input and state:
+
+- Keep selection cursor and drag hit test derived from one geometry result; two
+  tracking owners can cause resize/normal cursor flicker.
+- Ensure overlay scroll is consumed. Ensure WebView scroll, prompt typing, chip
+  click, route toggle, send, peek, and close target separate non-overlapping
+  regions. Test with multiple contexts, narrow panel widths, and high text input.
+- Use UUID card/item IDs instead of index-based callbacks. Context chip removal
+  must not delete or reset the draft.
+- Hide must preserve state; close and branch close need explicit, separate
+  semantics. Undo must restore parents and descendants without dangling links.
+- Sequence UI state transitions; never let animation completion for an old
+  panel generation move a newly opened panel.
+- On macOS, keep coordinate transforms explicit for backing scale and Vision's
+  bottom-left origin. On Windows, account for per-monitor DPI/DIPs and monitor
+  origin offsets; do not assume primary display starts at (0,0).
+
+Provider/privacy:
+
+- Google Lens upload is undocumented browser behavior, not a stable public API.
+  Regression-test on real pages but retain a user-controlled recovery route.
+- Keep Google WebKit/WebView2 data in a distinct app profile. Never import Safari,
+  Chrome, or Edge cookies, and never automate consent or solve anti-abuse checks.
+- Treat screen pixels, OCR, prompts, API keys, URLs with opaque session tokens,
+  and WebView profile data as sensitive. Logs should contain stage names and
+  sanitized route names only.
+- Keychain/API key lookup should happen on explicit provider use. A stored key
+  should not be echoed back into a visible or copyable preference field.
+- Explain that submitting a crop or query sends it to the chosen provider.
+
+Release:
+
+- Build output alone is not a release. Verify the generated app/package, capture
+  permissions, live visual flow, text route, DMG/MSIX open/install path, signature,
+  and checksum on a clean machine.
+- Keep the real license at the project root. The current Regalia license is
+  restrictive copyright, not MIT; preserve third-party notices separately.
+- Keep API keys, personal screenshots, OCR output, and accidental local build
+  artifacts out of Git. Publish the DMG and its SHA-256 sidecar together.
+
+
+8. DOCUMENTATION AND IMPLEMENTATION REFERENCES
+-----------------------------------------------
+
+Repository documents:
+
+  README.md                         Product overview and quick start
+  docs/VISION.md                    Developer vision
+  docs/SEARCH_ARCHITECTURE.md       Current Lens/Search flow and limitations
+  docs/PROBLEMS_SOLVED.md           User problems and approaches
+  docs/DECISIONS.md                 Architecture decisions
+  docs/ACCEPTANCE_LOG.md            Recorded build/test/live-check evidence
+  docs/PERF.md                      Performance measurement status
+  BLOCKERS.md                       Known limits and release walkthrough
+  CONTRIBUTING.md                   Build, checks, and package commands
+
+Current official Windows references (read again when starting a port; SDK
+requirements and packaging options evolve):
+
+  WinUI 3 desktop quick start:
+  https://learn.microsoft.com/en-us/windows/apps/winui/winui3/get-started-winui3-for-desktop
+
+  Windows App SDK deployment and single-file EXE constraints:
+  https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/unpackage-winui-app
+  https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/deploy-overview
+
+  Windows Graphics Capture:
+  https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture
+  https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture
+
+  System-wide Win32 hotkeys:
+  https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey
+
+  Windows OCR:
+  https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine
+  https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine.recognizeasync
+
+  WebView2 embedding and runtime distribution:
+  https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/webview2
+  https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/evergreen-vs-fixed-version
+  https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
+
+The Windows API recommendations above are based on Microsoft's current docs
+reviewed 2026-11-30. They are implementation guidance, not a claim that a
+Windows build exists or has passed capture/search acceptance tests.

@@ -1,4 +1,6 @@
 # Regalia
+![App Logo](./assets/Regalia.png)
+
 
 **Circle to Search for Mac.** Select anything on screen and search it without leaving the app you are using.
 

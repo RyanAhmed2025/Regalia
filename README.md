@@ -1,5 +1,8 @@
 # Regalia
-![App Logo](./assets/Regalia.png)
+<div align="center">
+  <img src="assets/Regalia.png" alt="Regalia Logo" width="150" height="150" />
+</div>
+
 
 
 **Circle to Search for Mac.** Select anything on screen and search it without leaving the app you are using.

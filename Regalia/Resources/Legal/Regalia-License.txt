@@ -1,0 +1,16 @@
+Regalia Software License
+
+Copyright © 2026 Ryan Ahmed. All rights reserved.
+
+This license governs the Regalia application and its original source code, artwork,
+branding, and documentation, except for third-party components identified in the
+third-party notices.
+
+You may install and use an unmodified copy of Regalia on devices you own or control.
+You may not reproduce, modify, redistribute, sublicense, sell, or create derivative
+works from Regalia or its original materials without prior written permission from
+Ryan Ahmed.
+
+Regalia is provided “as is”, without warranties or conditions of any kind, express
+or implied. To the maximum extent permitted by law, the author is not liable for
+claims or damages arising from use of the software.

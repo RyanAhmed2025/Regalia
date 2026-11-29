@@ -69,7 +69,7 @@ The app needs Screen Recording permission to capture the display. The default do
 
 ## Project notes
 
-- [Developer vision](docs/VISION.md)
+- [Developer vision](docs/Regalia.md)
 - [Problems solved](docs/PROBLEMS_SOLVED.md)
 - [Search architecture](docs/SEARCH_ARCHITECTURE.md)
 - [Full recreation and Windows porting guide](Regalia.exe.txt)

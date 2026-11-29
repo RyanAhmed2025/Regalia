@@ -1,6 +1,7 @@
 # Regalia
 <div align="center">
   <img src="assets/Regalia.png" alt="Regalia Logo" width="150" height="150" />
+  <p> R E G A L I A </p>
 </div>
 
 

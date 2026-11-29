@@ -78,4 +78,4 @@ The app needs Screen Recording permission to capture the display. The default do
 
 ## Status
 
-Regalia is under active development. The automated tests cover core selection, routing, and state behavior, but Google can change Lens/Search pages independently. A successful build is not a substitute for a release-machine walkthrough of screen permissions, selection, and live Google behavior. Progress and current state comparison should be noted in ACCEPTANCE_LOG.md
+Regalia is under active development. The automated tests cover core selection, routing, and state behavior, but Google can change Lens/Search pages independently. A successful build is not a substitute for a release-machine walkthrough of screen permissions, selection, and live Google behavior. Progress and current state comparison should be noted in [Acceptance Log](docs/ACCEPTANCE_LOG.md)

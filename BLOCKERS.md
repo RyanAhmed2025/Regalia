@@ -22,4 +22,4 @@ Before publishing a release, check on a clean Mac account where practical:
 - panel focus, context chips, prompt submission, scrolling, dismissal, and Reduce Motion;
 - packaged DMG opens, the Applications drop target is visible, and the published SHA-256 verifies.
 
-The latest automated verification should be recorded in [the acceptance log](docs/ACCEPTANCE_LOG.md). Interactive checks requiring a real display, provider account, or installer should remain explicitly marked manual until observed.
+Interactive checks requiring a real display, provider account, or installer should remain explicitly marked manual until observed.
